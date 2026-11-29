@@ -29,7 +29,10 @@ nothing moved). In a pipe or script there is nobody to ask, so it errors
 with a pointer to `winfit list` (`--hwnd`) or `--topmost` instead.
 
 Position/size values: `123` (logical px), `25%` (of the reference monitor's
-work area; `100%` fills it). Flags: `-t/--top`, `-b/--bottom`, `-l/--left`,
+work area; with `--left 0 --top 0` (or the matching right/bottom edges),
+`100%` fills it). Sizes may exceed the work area and positions may be
+negative — there is no containment clamp; sizes are clamped only up from
+the system minimum. Flags: `-t/--top`, `-b/--bottom`, `-l/--left`,
 `-r/--right`, `-w/--width`, `-H/--height` (`-h` is help), `-k/--keep-aspect`,
 `--title`, `--app`, `--hwnd`, `--topmost`, `--monitor`.
 
@@ -51,9 +54,9 @@ verbatim:
 flag-ready), `percent`, `monitor` (`index` + `name`), `scale`, `minimized`,
 `maximized`.
 
-Guarantees: a resized window is always fully inside the work area;
-move-only keeps ≥ 64 px of the window reachable; windows owned by another
-user are refused. Ambiguous matches are resolved by the selection list
+Guarantees: windows may move or resize past any work-area edge (sizes are
+clamped only up from the system minimum); windows owned by another user are
+refused. Ambiguous matches are resolved by the selection list
 above (or `winfit list` → `--hwnd`, or `--topmost`).
 
 Exit codes: `0` success, `1` runtime error, `2` usage error.

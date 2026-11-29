@@ -77,21 +77,6 @@ func runMove(_ context.Context, c *cli.Command) error {
 		return err
 	}
 
-	// Corrective pass: the target may have refused the size via
-	// WM_GETMINMAXINFO; containment is checked against the ACTUAL rect.
-	if res.Resized {
-		if actual, err := winapi.WindowRect(hwnd); err == nil && !contained(actual, wa) {
-			fixed := place.Rect{
-				X: clamp(actual.X, wa.X, wa.Right()-actual.W),
-				Y: clamp(actual.Y, wa.Y, wa.Bottom()-actual.H),
-				W: actual.W, H: actual.H,
-			}
-			slog.Debug("corrective containment pass", "actual", actual, "fixed", fixed)
-			if err := winapi.SetWindowRect(hwnd, fixed, true); err != nil {
-				return err
-			}
-		}
-	}
 	final, err := winapi.WindowRect(hwnd)
 	if err != nil {
 		return err
@@ -262,19 +247,6 @@ func monitorWorkArea(ref string, fallback place.Rect) (place.Rect, error) {
 
 func contained(r, wa place.Rect) bool {
 	return r.X >= wa.X && r.Right() <= wa.Right() && r.Y >= wa.Y && r.Bottom() <= wa.Bottom()
-}
-
-func clamp(v, lo, hi int) int {
-	if hi < lo {
-		return lo
-	}
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
 }
 
 func baseName(path string) string {

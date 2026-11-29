@@ -14,11 +14,11 @@ or any z-order changes, non-Windows platforms.
 - `main.go` / `flags.go` / `run.go` / `get.go` / `pick.go` / `logging.go` —
   CLI assembly (urfave/cli/v3, flags use `Aliases:` for shorts) and
   orchestration: parse → resolve target (incl. the ambiguity prompt) →
-  compute rect → apply → corrective re-check. `selectorFlags()` is shared by
+  compute rect → apply → report the actual rect. `selectorFlags()` is shared by
   the root move and `get`; `get.go` is the read-only half (no geometry
   flags).
 - `internal/place` — the ONLY place placement geometry is encoded (px/%
-  parsing, derived sizes, keep-aspect, clamping/containment). Pure numbers;
+  parsing, derived sizes, keep-aspect, system-minimum clamps). Pure numbers;
   never imports syscall.
 - `internal/target` — pure selection rules (title/app matching, multi-process
   rooting, ambiguity policy) as pure functions over injected inputs
@@ -82,9 +82,10 @@ non-Windows stubs in sync with the windows implementations.
   first, so `--left 100 --right 20%` mixes fine). Same for top+bottom.
   Explicit `--width` wins over a derived width (warning logged).
 - Sizes are absolute px or % of the reference work-area dimension; >100% is
-  accepted and clamped by containment. `100%` on both axes is a plain
-  resize to the work area — never `SW_MAXIMIZE`; styles untouched; fills
-  only its own monitor.
+  accepted (not capped at the work area). `100%` on both axes without position
+  flags keeps the current corner and hangs past the work-area edge — pass
+  `--left 0 --top 0` (or `--right 0 --bottom 0`) to fill it exactly — never
+  `SW_MAXIMIZE`; styles untouched; fills only its own monitor.
 - Resize anchor (no position flag): top-left by default; the right/bottom
   edge is held (window grows leftward/downward) when requested via
   `--right`/`--bottom` in the same call or when already touching that
@@ -92,9 +93,8 @@ non-Windows stubs in sync with the windows implementations.
 - `--keep-aspect` (-k): aspect = current w/h before any change. Both dims
   requested → largest size at that aspect fitting the requested box
   (contain-fit); one dim requested → the other scales by the aspect. A
-  derived width counts as the width input. Applied before containment
-  clamping, so it can only shrink relative to the request, never push the
-  window off-screen.
+  derived width counts as the width input. Applied before the system-minimum
+  clamp.
 - No position or size flags at all → help + exit 1 (nothing to do).
 - Exit codes: 0 ok, 1 runtime error (target errors, API failure),
   2 usage error (cli/v3 convention).
@@ -176,20 +176,21 @@ Precedence: `--hwnd` → `--title` → `--app` → self.
 
 ## Safety & boundary rules
 
-- Move-only: clamp so ≥ 64 px of the rect stays inside the work area on
-  each axis (negative positions allowed within that floor).
-- Any resize ⇒ **full containment overrides every position instruction**:
-  size clamped to work area (≥ `SM_CXMIN/CYMIN`), then position nudged so
-  no corner escapes — even contradicting a requested `--right/--bottom`.
+- No screen-edge restriction: moves and resizes apply as requested — sizes
+  may exceed the work area, positions may be negative — so a window may be
+  placed partly or fully outside it. Sizes are clamped only up from the
+  system minimum tracking size (`SM_CXMIN/CYMIN`); there is no reachability
+  floor and no corrective pass.
 - Apply is ONE `SetWindowPos` (`SWP_NOZORDER|SWP_NOACTIVATE`; `SWP_NOSIZE`
   dropped when resizing): atomic move+resize, never steals focus,
   preferred over `MoveWindow`/`ShowWindow`. Iconic windows:
   `ShowWindow(SW_RESTORE)` first; maximized must restore first or the move
   is a no-op (logged).
 - After the call, re-read `GetWindowRect` (the window may refuse the size
-  via `WM_GETMINMAXINFO`) and run a corrective containment pass; then exit
-  0 reporting the actual rect.
-- Work area, never full monitor bounds (taskbar/app bars respected).
+  via `WM_GETMINMAXINFO`) and report the actual rect.
+- Reference frame: positions and size `%` values resolve against the
+  reference work area (taskbar/app bars excluded), but windows are not
+  confined to it.
 - DPI: `winapi.Init()` sets per-monitor-v2 awareness at startup via
   `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` (runtime call, no
   manifest; falls back to `SetProcessDPIAware()` pre-1607). Flag pixels are
@@ -205,8 +206,8 @@ Precedence: `--hwnd` → `--title` → `--app` → self.
 
 - `internal/place`, `internal/target` and the `internal/picker` key model:
   table-driven unit tests, pure functions, no build tags, run anywhere;
-  plus a property-style invariant: any resize request ⇒ output rect
-  contained in work area. These helpers also carry the read-back path used
+  plus a property-style invariant: any resize request ⇒ output size at
+  least the system minimum. These helpers also carry the read-back path used
   by `get`: `EdgeOffsetsFrom`, `PercentagesFrom`, `PhysicalToLogical`
   (round-trip pinned at 1.25/1.5/2× scaling).
 - Root tests (`pick_test.go`) pin that
@@ -221,9 +222,12 @@ Precedence: `--hwnd` → `--title` → `--app` → self.
 - Manual matrix when relevant: Win10/11, single/dual monitor, 100/150/200%
   scaling, conhost vs Windows Terminal.
 
-Updated: 2026-11-21 — added `winfit get` (read position/size, `--json`),
-`place` read-back helpers, `winapi.WindowState`; earlier same pass added the
-GoReleaser release pipeline. Sole semantics
+Updated: 2026-11-29 — removed the screen-edge restrictions: no ≥ 64 px
+reachability floor, no work-area containment on resize, no corrective
+containment pass; sizes are clamped only up from the system minimum. Earlier
+same file: added `winfit get` (read position/size, `--json`), `place`
+read-back helpers, `winapi.WindowState` (2026-11-21, with the GoReleaser
+release pipeline). Sole semantics
 source; ambiguous matches resolve
 through the `internal/picker` selection list, `target.Select` reports them
 as `*target.AmbiguousError`; logging/errors are stdlib `log/slog` +

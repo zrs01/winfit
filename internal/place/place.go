@@ -150,10 +150,6 @@ func (s *Spec) ScaleLogical(scale float64) {
 	}
 }
 
-// MinReachablePx is how much of a (moved-only) window must stay inside the
-// work area on each axis.
-const MinReachablePx = 64
-
 // Compute derives the final rect from the work area wa, the window's current
 // rect cur, and the spec. minW/minH are the system minimum tracking sizes
 // (SM_CXMIN/SM_CYMIN).
@@ -190,31 +186,19 @@ func Compute(wa, cur Rect, s Spec, minW, minH int) Result {
 			warn("--keep-aspect: width scaled to %d px", nw)
 			w = nw
 		}
-		// Containment is absolute: scale the aspect-sized rect down
-		// proportionally if it exceeds the work area.
-		if w > wa.W {
-			scale := float64(wa.W) / float64(w)
-			w, h = wa.W, int(float64(h)*scale)
-		}
-		if h > wa.H {
-			scale := float64(wa.H) / float64(h)
-			w, h = int(float64(w)*scale), wa.H
-		}
 	}
 
-	// Clamp sizes into the work area (containment precondition).
-	cw := clampInt(w, maxInt(minW, 1), wa.W)
-	ch := clampInt(h, maxInt(minH, 1), wa.H)
-	if cw != w {
-		warn("%s clamped to %d px to fit the work area", "width", cw)
-		w = cw
+	// Clamp sizes up to the system minimum tracking sizes.
+	if floor := maxInt(minW, 1); w < floor {
+		warn("width clamped to minimum %d px", floor)
+		w = floor
 	}
-	if ch != h {
-		warn("%s clamped to %d px to fit the work area", "height", ch)
-		h = ch
+	if floor := maxInt(minH, 1); h < floor {
+		warn("height clamped to minimum %d px", floor)
+		h = floor
 	}
 	// Resized means "a size change was requested" (explicit, derived, or by
-	// keep-aspect), which drives the full-containment policy — even if
+	// keep-aspect), which drives the SetWindowPos size flag — even if
 	// the resolved size equals the current one.
 	r.Resized = s.Width != nil || s.Height != nil ||
 		(s.Left != nil && s.Right != nil) || (s.Top != nil && s.Bottom != nil) ||
@@ -248,19 +232,6 @@ func Compute(wa, cur Rect, s Spec, minW, minH int) Result {
 		y = anchorKeep(cur, wa, h, false, warn)
 	}
 
-	// --- final clamps ---
-	if r.Resized {
-		// Full containment wins over every position instruction.
-		x = clampContain(x, wa.X, wa.W, w)
-		y = clampContain(y, wa.Y, wa.H, h)
-		if s.Left != nil || s.Right != nil || s.Top != nil || s.Bottom != nil {
-			warn("position adjusted to keep the resized window fully on screen")
-		}
-	} else {
-		x = clampVisible(x, wa, w, warn, "x")
-		y = clampVisible(y, wa, h, warn, "y")
-	}
-
 	r.Rect = Rect{X: x, Y: y, W: w, H: h}
 	r.Moved = r.Rect.X != cur.X || r.Rect.Y != cur.Y
 	return r
@@ -278,7 +249,7 @@ func (d dim) compute() int {
 	size := d.cur
 	switch {
 	case d.explicit != nil:
-		size = clampInt(d.explicit.Resolve(d.extent), maxInt(d.min, 1), d.extent)
+		size = d.explicit.Resolve(d.extent)
 		if d.neg != nil && d.pos != nil {
 			d.warn("%s: explicit size wins over derived edge offsets", d.axis)
 		}
@@ -321,40 +292,6 @@ func anchorKeep(cur Rect, wa Rect, size int, horizontal bool, warn func(string, 
 		return wa.Bottom() - size
 	}
 	return cur.Y
-}
-
-// clampContain keeps [pos, pos+size] inside [start, start+extent]; sizes are
-// pre-clamped to the extent so start+extent-size >= start.
-func clampContain(pos, start, extent, size int) int {
-	return clampInt(pos, start, start+extent-size)
-}
-
-func clampVisible(pos int, wa Rect, size int, warn func(string, ...any), axis string) int {
-	lo := wa.X - size + MinReachablePx
-	hi := wa.Right() - MinReachablePx
-	if axis == "y" {
-		lo = wa.Y - size + MinReachablePx
-		hi = wa.Bottom() - MinReachablePx
-	}
-	if pos < lo {
-		warn("%s clamped to keep %d px reachable", axis, MinReachablePx)
-		return lo
-	}
-	if pos > hi {
-		warn("%s clamped to keep %d px reachable", axis, MinReachablePx)
-		return hi
-	}
-	return pos
-}
-
-func clampInt(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
 }
 
 func maxInt(a, b int) int {

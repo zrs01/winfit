@@ -122,7 +122,7 @@ func TestComputePositions(t *testing.T) {
 	}
 }
 
-func TestComputeSizeAndContainment(t *testing.T) {
+func TestComputeSizes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		spec Spec
@@ -134,19 +134,24 @@ func TestComputeSizeAndContainment(t *testing.T) {
 			want: Rect{X: 0, Y: 200, W: 960, H: 600},
 		},
 		{
-			name: "100pct fills work area",
+			name: "explicit edges + 100pct fills work area",
+			spec: Spec{Width: sv("100%"), Height: sv("100%"), Left: v("0"), Top: v("0")},
+			want: Rect{X: 0, Y: 0, W: 1920, H: 1040},
+		},
+		{
+			name: "100pct without edges keeps current corner (hangs off)",
 			spec: Spec{Width: sv("100%"), Height: sv("100%")},
-			want: Rect{X: 0, Y: 0, W: 1920, H: 1040},
+			want: Rect{X: 300, Y: 200, W: 1920, H: 1040},
 		},
 		{
-			name: "size beyond work area clamps",
+			name: "size beyond work area kept",
 			spec: Spec{Width: sv("300%"), Height: sv("4000")},
-			want: Rect{X: 0, Y: 0, W: 1920, H: 1040},
+			want: Rect{X: 300, Y: 200, W: 5760, H: 4000},
 		},
 		{
-			name: "position beyond work area nudged in on resize",
+			name: "position beyond work area kept on resize",
 			spec: Spec{Width: sv("800"), Height: sv("600"), Left: v("1500")},
-			want: Rect{X: 1920 - 800, Y: 200, W: 800, H: 600},
+			want: Rect{X: 1500, Y: 200, W: 800, H: 600},
 		},
 		{
 			name: "bottom-right anchor holds edge on resize",
@@ -164,13 +169,6 @@ func TestComputeSizeAndContainment(t *testing.T) {
 			if got.Rect != tc.want {
 				t.Fatalf("got %+v, want %+v (warnings: %v)", got.Rect, tc.want, got.Warnings)
 			}
-			// Resized implies full containment inside the work area.
-			if got.Resized {
-				r := got.Rect
-				if r.X < wa1920.X || r.Right() > wa1920.Right() || r.Y < wa1920.Y || r.Bottom() > wa1920.Bottom() {
-					t.Fatalf("resized rect %+v escapes work area %+v", r, wa1920)
-				}
-			}
 		})
 	}
 }
@@ -184,13 +182,13 @@ func TestComputeFlushAnchorHeld(t *testing.T) {
 	}
 }
 
-func TestComputeMoveOnlyReachableClamp(t *testing.T) {
-	// Move-only allows partial off-screen but keeps MinReachablePx inside.
+func TestComputeMoveOnlyOffScreen(t *testing.T) {
+	// Move-only applies no reachability floor: the window may be pushed
+	// partly or fully past any work-area edge.
 	got := Compute(wa1920, cur100, Spec{Left: v("5000"), Top: v("-5000")}, 100, 100)
-	wantX := wa1920.Right() - MinReachablePx
-	wantY := wa1920.Y - 600 + MinReachablePx
-	if got.Rect.X != wantX || got.Rect.Y != wantY {
-		t.Fatalf("got %+v, want x=%d y=%d", got.Rect, wantX, wantY)
+	want := Rect{X: 5000, Y: -5000, W: 800, H: 600}
+	if got.Rect != want {
+		t.Fatalf("got %+v, want %+v", got.Rect, want)
 	}
 	if got.Resized {
 		t.Fatal("move-only flagged as resized")
@@ -212,12 +210,11 @@ func TestComputeKeepAspect(t *testing.T) {
 			t.Fatalf("got %+v, want 400x300", got.Rect)
 		}
 	})
-	t.Run("derived width sets height then clamps into work area", func(t *testing.T) {
+	t.Run("derived width and aspect beyond work area kept", func(t *testing.T) {
 		got := Compute(wa1920, cur100, Spec{Left: v("0"), Right: v("0"), KeepAspect: true}, 100, 100)
-		// width 1920 → h = 1440 exceeds work-area height 1040 → proportional
-		// shrink preserves the 4:3 aspect.
-		if got.Rect.W != 1386 || got.Rect.H != 1040 {
-			t.Fatalf("got %+v, want 1386x1040", got.Rect)
+		// width 1920 → h = 1440 (4:3); no proportional shrink to the work area.
+		if got.Rect.W != 1920 || got.Rect.H != 1440 {
+			t.Fatalf("got %+v, want 1920x1440", got.Rect)
 		}
 	})
 }
@@ -236,9 +233,9 @@ func TestComputeMonitorMoveCarriesOffsets(t *testing.T) {
 	}
 }
 
-// Property-style invariant: whenever a resize is requested the result is
-// contained and >= the system minimums.
-func TestInvariantContainment(t *testing.T) {
+// Property-style invariant: whenever a resize is requested, the result
+// keeps at least the system-minimum size, whatever the request.
+func TestInvariantSizeFloor(t *testing.T) {
 	areas := []Rect{
 		{X: 0, Y: 0, W: 1920, H: 1040},
 		{X: 1920, Y: -100, W: 2560, H: 1400},
@@ -259,9 +256,6 @@ func TestInvariantContainment(t *testing.T) {
 			}
 			if r.W < 100 || r.H < 100 {
 				t.Errorf("wa %v spec %+v: size %dx%d below min", wa, s, r.W, r.H)
-			}
-			if r.X < wa.X || r.Right() > wa.Right() || r.Y < wa.Y || r.Bottom() > wa.Bottom() {
-				t.Errorf("wa %v spec %+v: rect %+v not contained", wa, s, r)
 			}
 		}
 	}
