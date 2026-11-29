@@ -20,11 +20,14 @@ func main() {
 	setupLogging()
 
 	cmd := &cli.Command{
-		Name:    "winfit",
-		Usage:   "Position and resize application windows on Windows 10/11",
-		Version: version,
-		Flags:   moveFlags(),
-		Action:  runMove,
+		Name:  "winfit",
+		Usage: "Position and resize application windows on Windows 10/11",
+		// Positional args carry the implicit --app target and edge values
+		// (top/right/bottom/left).
+		ArgsUsage: "[app [top [right [bottom [left]]]]]",
+		Version:   version,
+		Flags:     moveFlags(),
+		Action:    runMove,
 		Commands: []*cli.Command{
 			{
 				Name:   "get",

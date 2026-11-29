@@ -19,7 +19,7 @@ import (
 // `get` result can be pasted straight into a `move`.
 func runGet(_ context.Context, c *cli.Command) error {
 	winapi.Init()
-	hwnd, pid, title, err := resolveTarget(c)
+	hwnd, pid, title, err := resolveTarget(c, "")
 	if err != nil {
 		return err
 	}

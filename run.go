@@ -19,9 +19,27 @@ import (
 // runMove implements the root command: resolve target, compute the final
 // rect, and apply it.
 func runMove(_ context.Context, c *cli.Command) error {
+	// Positional shorthand: optional app target + edge values
+	// (top/right/bottom/left). The shorthand never mixes with the
+	// flag equivalents.
+	raw := c.Args().Slice()
+	app, values := splitPositional(raw)
+	if len(raw) > 0 {
+		if bad := shorthandConflicts(c); len(bad) > 0 {
+			if err := cli.ShowAppHelp(c); err != nil {
+				return err
+			}
+			return cli.Exit(fmt.Sprintf("winfit: positional values cannot be combined with: %s", strings.Join(bad, ", ")), 2)
+		}
+	}
 	spec, err := specFromFlags(c)
 	if err != nil {
 		return err
+	}
+	if len(raw) > 0 {
+		if err := mergePositional(&spec, values); err != nil {
+			return err
+		}
 	}
 	monitor := c.String("monitor")
 	if !spec.Changed() && monitor == "" {
@@ -32,7 +50,7 @@ func runMove(_ context.Context, c *cli.Command) error {
 	}
 
 	winapi.Init()
-	hwnd, pid, title, err := resolveTarget(c)
+	hwnd, pid, title, err := resolveTarget(c, app)
 	if err != nil {
 		return err
 	}
@@ -121,9 +139,10 @@ func runList(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
-// resolveTarget maps the selector flags to a window, following the
-// precedence: --hwnd → --title → --app → self.
-func resolveTarget(c *cli.Command) (hwnd uintptr, pid uint32, title string, err error) {
+// resolveTarget maps the selector input to a window, following the
+// precedence: --hwnd → --title → --app (or an implicit app from the
+// positional shorthand) → self.
+func resolveTarget(c *cli.Command, appOverride string) (hwnd uintptr, pid uint32, title string, err error) {
 	if h := c.String("hwnd"); h != "" {
 		v, perr := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(h, "0x"), "0X"), 16, 64)
 		if perr != nil {
@@ -142,7 +161,11 @@ func resolveTarget(c *cli.Command) (hwnd uintptr, pid uint32, title string, err 
 		// pid unknown to us.
 		return hwnd, 0, winapiTitleOf(hwnd), nil
 	}
-	opts := target.Opts{Title: c.String("title"), App: c.String("app"), Topmost: c.Bool("topmost")}
+	app := c.String("app")
+	if appOverride != "" {
+		app = appOverride
+	}
+	opts := target.Opts{Title: c.String("title"), App: app, Topmost: c.Bool("topmost")}
 	if opts.Selectors() {
 		cands := mustCandidates(opts.Title)
 		windows := make([]target.Window, 0, len(cands))

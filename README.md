@@ -19,6 +19,7 @@ winfit --hwnd 0x001206AA -l 0 -t 0           # exact window, from list
 winfit --app chrome -l 10% --topmost         # frontmost of several matches
 winfit --title obsidian -l 0                 # several matches → pick one
 winfit -t 0                                  # no target = own console window
+winfit notepad 0 60% 0 0                     # = --app notepad -t 0 -r 60% -b 0 -l 0
 ```
 
 Selectors `--title` and `--app` are case-insensitive substrings
@@ -27,6 +28,8 @@ When a selector matches more than one window, winfit shows a list of the
 matches: up/down move, type to filter, enter picks, esc cancels (exit 1,
 nothing moved). In a pipe or script there is nobody to ask, so it errors
 with a pointer to `winfit list` (`--hwnd`) or `--topmost` instead.
+
+The first positional token is a target (an `--app` substring); the rest are edge values (top, right, bottom, left) — `winfit notepad 0 60% 0 0` means `winfit --app notepad -t 0 -r 60% -b 0 -l 0`. Without a target, positions are taken against the CLI's own console (`winfit 0 60% 0 0`). Positional values never mix with position/size flags or selector flags (`--app`/`--title`/`--hwnd`).
 
 Position/size values: `123` (logical px), `25%` (of the reference monitor's
 work area; with `--left 0 --top 0` (or the matching right/bottom edges),

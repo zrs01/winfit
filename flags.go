@@ -81,3 +81,59 @@ func listFlags() []cli.Flag {
 		&cli.StringFlag{Name: "app", Usage: "only windows whose executable name contains this"},
 	}
 }
+
+// splitPositional splits the root command's raw positional args into the
+// implicit --app target and the edge values (top/right/bottom/left), in
+// slot order. A first token that parses as a position value means no
+// target was given — the self-console form — so every token is a value.
+func splitPositional(args []string) (app string, values []string) {
+	if len(args) == 0 {
+		return "", nil
+	}
+	if _, err := place.ParseValue(args[0], false); err == nil {
+		return "", args
+	}
+	return args[0], args[1:]
+}
+
+// shorthandConflicts returns the names of the root command's flags that
+// must not be combined with the positional shorthand. Kept explicit rather
+// than enumerated so a newly added flag is reviewed here, not silently
+// accepted. Anything not listed as forbidden (--monitor, --topmost,
+// --keep-aspect) is allowed.
+func shorthandConflicts(c *cli.Command) []string {
+	var bad []string
+	for _, name := range []string{"top", "right", "bottom", "left", "width", "height", "app", "title", "hwnd"} {
+		if c.IsSet(name) {
+			bad = append(bad, "--"+name)
+		}
+	}
+	return bad
+}
+
+// mergePositional fills the spec's position slots from positional values,
+// in slot order (top/right/bottom/left). Fewer than four values leaves the
+// trailing slots nil. A bad value yields a runtime-style error (exit 1),
+// mirroring specFromFlags.
+func mergePositional(s *place.Spec, values []string) error {
+	slots := []struct {
+		p **place.Value
+		n string
+	}{
+		{&s.Top, "top"},
+		{&s.Right, "right"},
+		{&s.Bottom, "bottom"},
+		{&s.Left, "left"},
+	}
+	if len(values) > len(slots) {
+		return cli.Exit(fmt.Sprintf("winfit: too many arguments: got %d, expected at most: app [top [right [bottom [left]]]]", len(values)), 2)
+	}
+	for i, raw := range values {
+		v, err := place.ParseValue(raw, false)
+		if err != nil {
+			return fmt.Errorf("%s: %w", slots[i].n, err)
+		}
+		*slots[i].p = &v
+	}
+	return nil
+}

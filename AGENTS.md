@@ -6,6 +6,15 @@ exact handle; with no target flag it moves the CLI's own console window.
 Usage examples: [README.md](README.md). This file is the authoritative
 record of semantics and decisions.
 
+Positional shorthand for the root move command (`paths: flags.go, run.go`):
+the first positional token is the implicit `--app` target, the rest are
+edge values in slot order (top/right/bottom/left) — `winfit notepad 0
+60% 0 0` ≡ `winfit --app notepad -t 0 -r 60% -b 0 -l 0`. A first token that
+parses as a position value switches to the self-console form. Missing
+trailing values stay nil; >4 values is an exit-2 usage error. It never
+combines with position/size flags or selector flags (exit 2); `--monitor`,
+`--topmost`, `-k` are allowed.
+
 Non-goals: animations, virtual-desktop management, hotkeys, always-on-top
 or any z-order changes, non-Windows platforms.
 
