@@ -180,7 +180,8 @@ var border7 = Insets{Left: 7, Top: 0, Right: 7, Bottom: 7}
 func TestInsetsVisibleFrameRoundTrip(t *testing.T) {
 	frame := Rect{X: 100, Y: 50, W: 800, H: 600}
 	vis := border7.Visible(frame)
-	if vis != (Rect{X: 107, Y: 50, W: 786, H: 586}) {
+	// Top inset is 0, so only the bottom border comes off the height.
+	if vis != (Rect{X: 107, Y: 50, W: 786, H: 593}) {
 		t.Fatalf("Visible = %+v", vis)
 	}
 	if back := border7.Frame(vis); back != frame {
@@ -230,7 +231,9 @@ func TestComputeFlushToEdgeOverhangsBorder(t *testing.T) {
 		{
 			name: "fill flags cover the work area exactly",
 			spec: Spec{Left: v("0"), Top: v("0"), Width: sv("100%"), Height: sv("100%")},
-			want: Rect{X: -7, Y: 0, W: 1934, H: 1054}, resized: true,
+			// Frame = work area + left/right borders, + bottom border only
+			// (the top has none).
+			want: Rect{X: -7, Y: 0, W: 1934, H: 1047}, resized: true,
 		},
 		{
 			name: "a nonzero offset is measured from the visible edge",
@@ -267,8 +270,9 @@ func TestComputeFlushToEdgeOverhangsBorder(t *testing.T) {
 // the work-area edge (frame rect already overhanging) grows leftward instead
 // of sliding right.
 func TestComputeAnchorHeldWhenVisiblyFlush(t *testing.T) {
-	// Visible right edge exactly on wa.Right(): the frame rect overhangs by 7.
-	cur := Rect{X: 1920 - 786 + 7, Y: 440, W: 800, H: 600}
+	// Drawn right edge exactly on wa.Right(): cur.Right() - border7.Right,
+	// i.e. the frame rect already overhangs the work area by the border.
+	cur := Rect{X: 1920 + 7 - 800, Y: 440, W: 800, H: 600}
 	got := Compute(wa1920, cur, Spec{Width: sv("400")}, 100, 100, border7)
 	want := Rect{X: 1920 + 7 - 414, Y: 440, W: 414, H: 600}
 	if got.Rect != want {
