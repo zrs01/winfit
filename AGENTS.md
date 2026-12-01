@@ -27,7 +27,8 @@ or any z-order changes, non-Windows platforms.
   the root move and `get`; `get.go` is the read-only half (no geometry
   flags).
 - `internal/place` — the ONLY place placement geometry is encoded (px/%
-  parsing, derived sizes, keep-aspect, system-minimum clamps). Pure numbers;
+  parsing, derived sizes, keep-aspect, system-minimum clamps, and the
+  frame↔drawn-bounds mapping `Insets`/`InsetsFromRects`). Pure numbers;
   never imports syscall.
 - `internal/target` — pure selection rules (title/app matching, multi-process
   rooting, ambiguity policy) as pure functions over injected inputs
@@ -36,6 +37,8 @@ or any z-order changes, non-Windows platforms.
 - `internal/winapi` — all Win32 calls (`winapi_windows.go` via
   golang.org/x/sys/windows LazyProc; `winapi_other.go` stubs return
   "unsupported"). Policy-free: testable logic belongs in place/target.
+  `FrameInsets` measures the invisible resize border (two rects in,
+  `place.InsetsFromRects` judges them); `Restore` un-minimizes/un-maximizes.
 - `internal/picker` — the bubbletea selection list for ambiguous matches.
   Renders rows handed to it; no Win32, no geometry. Key handling lives in
   `model.Update` so it is testable without a terminal.
@@ -84,6 +87,18 @@ non-Windows stubs in sync with the windows implementations.
   that axis) measured inward from the named edge of the work area (taskbar
   excluded). Flush-to-edge is `0`. There is no relative-nudge syntax
   (`+100`) anywhere.
+- Offsets and sizes are measured to the **drawn bounds**, not to the frame
+  rect `GetWindowRect`/`SetWindowPos` speak. Windows draws an invisible
+  resize border inside the frame rect (~7 px at 100% scaling on
+  left/right/bottom and 0 on top; ~8 px all round when maximized), so a
+  frame-rect `0` leaves a hairline gap — the complaint Snap and maximize
+  never earn. `--left 0` therefore lands the drawn window on the work-area
+  edge and lets the border hang outside it. The mapping is `place.Insets`
+  (`Visible`/`Frame`); `winapi.FrameInsets` measures it and falls back to
+  all-zero — frame-rect semantics — when the window has no thick frame or
+  the DWM answer fails the sanity policy in `place.InsetsFromRects`.
+  Compensation is applied in physical px; only flag values go through
+  `Spec.ScaleLogical`.
 - One horizontal + one vertical value fully determine a position; an axis
   with no flag keeps that coordinate (one-axis moves work).
 - Given both `--left` and `--right` without `--width`, the pair is a
@@ -93,14 +108,20 @@ non-Windows stubs in sync with the windows implementations.
 - Sizes are absolute px or % of the reference work-area dimension; >100% is
   accepted (not capped at the work area). `100%` on both axes without position
   flags keeps the current corner and hangs past the work-area edge — pass
-  `--left 0 --top 0` (or `--right 0 --bottom 0`) to fill it exactly — never
-  `SW_MAXIMIZE`; styles untouched; fills only its own monitor.
+  `--left 0 --top 0` (or `--right 0 --bottom 0`) to fill it exactly (the
+  drawn bounds fill it; the border overhangs) — never `SW_MAXIMIZE`; styles
+  untouched; fills only its own monitor.
 - Resize anchor (no position flag): top-left by default; the right/bottom
   edge is held (window grows leftward/downward) when requested via
-  `--right`/`--bottom` in the same call or when already touching that
-  work-area edge.
-- `--keep-aspect` (-k): aspect = current w/h before any change. Both dims
-  requested → largest size at that aspect fitting the requested box
+  `--right`/`--bottom` in the same call or when the drawn bounds already
+  touch that work-area edge (`anchorKeep` compares the visible rect, so an
+  OS-snapped window counts as flush).
+- The system minimum tracking size (`SM_CXMIN/CYMIN`) clamps the **frame**
+  rect, because that is what `WM_GETMINMAXINFO` clamps; `Compute` restates it
+  in drawn-bounds space (`min − insets`) before clamping, so the border
+  counts toward the minimum.
+- `--keep-aspect` (-k): aspect = current drawn w/h before any change. Both
+  dims requested → largest size at that aspect fitting the requested box
   (contain-fit); one dim requested → the other scales by the aspect. A
   derived width counts as the width input. Applied before the system-minimum
   clamp.
@@ -115,21 +136,24 @@ non-Windows stubs in sync with the windows implementations.
   cross-session target, since reading moves nothing.
 - Reported numbers are the flag contract in reverse: `position` (left/top),
   `size` (width/height) and `from` (right/bottom) are logical px measured
-  from the work-area edges — the same values `--left/--top/--right/--bottom/
-  --width/--height` take — so `get` output pastes straight into a move.
-  `rect` and `workArea` are the raw physical px from `GetWindowRect`;
-  `percent` is scale-invariant. The conversions live in
-  `place.EdgeOffsetsFrom`, `place.PercentagesFrom` and
-  `place.PhysicalToLogical` (inverse of `Spec.ScaleLogical`), never inline
-  in `get.go`.
+  from the work-area edges to the **drawn bounds** — the same values
+  `--left/--top/--right/--bottom/--width/--height` take — so `get` output
+  pastes straight into a move and an OS-snapped window reads `0` at every
+  edge. `rect` and `workArea` stay the raw physical px from `GetWindowRect`,
+  so a flush window's `rect` overhangs the work area by the invisible border;
+  `percent` is scale-invariant. `measure` in `get.go` assembles the blocks
+  from `place.EdgeOffsetsFrom`, `place.PercentagesFrom` and
+  `place.PhysicalToLogical` (inverse of `Spec.ScaleLogical`) — the
+  conversions are never inline there.
 - Monitor attribution (`monitorOf` in `get.go`): exact work-area match
   against `winapi.Monitors()`, then containment; index 0 = unknown.
 - State notes come from `winapi.WindowState` (`IsIconic` + `WS_MAXIMIZE`):
-  minimized ⇒ the rect is the restored geometry. `WS_MAXIMIZE` alone is not
-  taken as evidence of a maximize — `SetWindowPos` can leave the bit set on
-  a small window — so only a rect covering ≥ `maximizedFillPct` of the work
-  area is called maximized (a true maximize overhangs the work area by the
-  invisible resize border).
+  minimized ⇒ the rect is the restored geometry, and the border cannot be
+  measured while minimized (`get.go` zeroes the insets and reports that rect
+  as-is). `WS_MAXIMIZE` alone is not taken as evidence of a maximize —
+  `SetWindowPos` can leave the bit set on a small window — so only drawn
+  coverage ≥ `maximizedFillPct` of the work area is called maximized (a true
+  maximize fills the work area; the border hangs outside it).
 
 ## Target resolution
 
@@ -188,15 +212,20 @@ Precedence: `--hwnd` → `--title` → `--app` → self.
 - No screen-edge restriction: moves and resizes apply as requested — sizes
   may exceed the work area, positions may be negative — so a window may be
   placed partly or fully outside it. Sizes are clamped only up from the
-  system minimum tracking size (`SM_CXMIN/CYMIN`); there is no reachability
-  floor and no corrective pass.
+  system minimum tracking size (`SM_CXMIN/CYMIN`, against the frame rect);
+  there is no reachability floor and no corrective pass. A `0` edge
+  deliberately puts the frame rect outside the work area by the border width.
 - Apply is ONE `SetWindowPos` (`SWP_NOZORDER|SWP_NOACTIVATE`; `SWP_NOSIZE`
   dropped when resizing): atomic move+resize, never steals focus,
-  preferred over `MoveWindow`/`ShowWindow`. Iconic windows:
-  `ShowWindow(SW_RESTORE)` first; maximized must restore first or the move
-  is a no-op (logged).
+  preferred over `MoveWindow`/`ShowWindow`. Iconic or maximized windows go
+  through `ShowWindow(SW_RESTORE)` via `winapi.Restore` **before measuring**
+  (`run.go`): a maximized window ignores the move outright, and measuring one
+  would take its maximized rect and padded border as the placement base.
+  `SetWindowRect` re-checks as a guard.
 - After the call, re-read `GetWindowRect` (the window may refuse the size
-  via `WM_GETMINMAXINFO`) and report the actual rect.
+  via `WM_GETMINMAXINFO`) and report the actual rect: the drawn bounds —
+  which is what the flags mean — with the raw frame rect appended in
+  brackets when the border makes the two differ.
 - Reference frame: positions and size `%` values resolve against the
   reference work area (taskbar/app bars excluded), but windows are not
   confined to it.
@@ -204,7 +233,8 @@ Precedence: `--hwnd` → `--title` → `--app` → self.
   `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` (runtime call, no
   manifest; falls back to `SetProcessDPIAware()` pre-1607). Flag pixels are
   logical, scaled by `GetDpiForWindow(target)/96`; percentages are
-  scale-invariant.
+  scale-invariant. `FrameInsets` returns physical px and is applied
+  unscaled — it comes off the same API pair as the rect itself.
 - `ImageName` tries `PROCESS_QUERY_INFORMATION` then
   `PROCESS_QUERY_LIMITED_INFORMATION`: UWP-era processes (Notepad on Win10
   19045) refuse the LIMITED mask. `GetConsoleWindow` lives in kernel32, not
@@ -214,11 +244,20 @@ Precedence: `--hwnd` → `--title` → `--app` → self.
 ## Testing
 
 - `internal/place`, `internal/target` and the `internal/picker` key model:
-  table-driven unit tests, pure functions, no build tags, run anywhere;
-  plus a property-style invariant: any resize request ⇒ output size at
-  least the system minimum. These helpers also carry the read-back path used
-  by `get`: `EdgeOffsetsFrom`, `PercentagesFrom`, `PhysicalToLogical`
-  (round-trip pinned at 1.25/1.5/2× scaling).
+  table-driven unit tests, pure functions, no build tags, run anywhere; plus
+  a property-style invariant: any resize request ⇒ output size at least the
+  system minimum, checked against the frame rect with and without a border.
+  These helpers also carry the read-back path used by `get`:
+  `EdgeOffsetsFrom`, `PercentagesFrom`, `PhysicalToLogical` (round-trip
+  pinned at 1.25/1.5/2× scaling).
+- The invisible border is pinned with no live HWND: `Insets` Visible/Frame
+  round-trip; `InsetsFromRects` rejects a border past `place.maxInset` or
+  bounds that leave nothing visible; `Compute(..., insets)` pins that a `0`
+  edge overhangs the work area by the border
+  (`TestComputeFlushToEdgeOverhangsBorder`), the anchor fires on drawn-bounds
+  contact (`TestComputeAnchorHeldWhenVisiblyFlush`), and the minimum clamps
+  the frame rect (`TestComputeMinimumIsFrameSized`). `get_test.go` pins the
+  same numbers out of `measure`, including a 150%-scaled flush window.
 - Root tests (`pick_test.go`) pin that
   `*target.AmbiguousError` survives `%w` wrapping (else the picker
   never runs) and that a piped run keeps the non-interactive hint.
@@ -229,7 +268,16 @@ Precedence: `--hwnd` → `--title` → `--app` → self.
 - Anything needing real HWNDs stays manual/live (`winfit list`, moving
   Notepad); no Windows-gated test binaries currently.
 - Manual matrix when relevant: Win10/11, single/dual monitor, 100/150/200%
-  scaling, conhost vs Windows Terminal.
+  scaling, conhost vs Windows Terminal. The border check: `winfit notepad
+  -l 0 -t 0 -r 0 -b 0` must be indistinguishable from snapping the same
+  window to the work area (no hairline gap), and `winfit get` must then read
+  `0` at all four edges with a `rect` overhanging by the border.
+
+Updated: 2026-12-01 — edge offsets and sizes now measure the **drawn
+bounds**, not the frame rect: `place.Insets` + `winapi.FrameInsets` remove
+the invisible resize border, so `0` lands flush like Snap and maximize;
+`winapi.Restore` runs before measuring; `get`/`measure` and the move report
+follow the same contract.
 
 Updated: 2026-11-29 — removed the screen-edge restrictions: no ≥ 64 px
 reachability floor, no work-area containment on resize, no corrective

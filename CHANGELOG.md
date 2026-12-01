@@ -12,6 +12,14 @@ this file is the human-facing summary.
   bottom, left). Without a target it moves the CLI's own console.
 
 ### Changed
+- Edge offsets (`--top/--bottom/--left/--right`) and `--width/--height` now
+  measure the **drawn** window, not the frame rect the Win32 window APIs
+  speak. Windows draws an invisible resize border inside the frame rect
+  (~7 px at 100% scaling on left/right/bottom, 0 on top), so a `0` edge used
+  to leave a hairline gap. `0` now lands the window flush with the work-area
+  edge — visually identical to Snap or maximize — with the border hanging
+  outside. `winfit get` reads the same bounds back (so its output still
+  pastes into a move) and reports the raw frame rect as `rect`.
 - Windows may now move or resize past the work-area edge (and past the
   monitor, with negative offsets). The ≥ 64 px reachability floor, the
   work-area containment on resize, and the corrective containment pass are

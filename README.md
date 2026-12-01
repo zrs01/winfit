@@ -7,6 +7,7 @@ Windows 10/11.
 
 ```
 winfit --app notepad --left 100 --top 50     # px from work-area edges
+winfit --app notepad -l 0 -t 0 -r 0 -b 0     # flush, indistinguishable from Snap
 winfit --app notepad -w 50% -H 40%           # % of the work area
 winfit --app notepad -l 0 -r 100             # left flush, 100 px from right
 winfit -w 800 -k                             # resize, keep aspect
@@ -39,10 +40,19 @@ the system minimum. Flags: `-t/--top`, `-b/--bottom`, `-l/--left`,
 `-r/--right`, `-w/--width`, `-H/--height` (`-h` is help), `-k/--keep-aspect`,
 `--title`, `--app`, `--hwnd`, `--topmost`, `--monitor`.
 
+Offsets and sizes measure the window you **see**, not the frame rect the
+Win32 window APIs speak: Windows draws an invisible resize border
+(~7 px at 100% scaling on left/right/bottom, none on top) inside that rect,
+and the flags look past it. So `-l 0` is flush to the eye and the border
+hangs outside the work area — what Snap and maximize do. `winfit get`
+reports the same bounds, and its raw `rect` is the frame rect, which is why
+a flush window's `rect` overhangs the work area by the border.
+
 `winfit get` reads a window without moving it: same selectors, plus
 `--json`. The `pos`/`size`/`from` numbers are exactly what the flags take
-(logical px from the work-area edges), so a measured window can be restored
-verbatim:
+(logical px from the work-area edges to the drawn bounds), so a measured
+window can be restored verbatim and an OS-snapped window reads `0` at every
+edge:
 
 ```
 "Untitled - Notepad" hwnd 0x000D0DFE pid 16636 app Notepad class Notepad
@@ -58,7 +68,8 @@ flag-ready), `percent`, `monitor` (`index` + `name`), `scale`, `minimized`,
 `maximized`.
 
 Guarantees: windows may move or resize past any work-area edge (sizes are
-clamped only up from the system minimum); windows owned by another user are
+clamped only up from the system minimum); a `0` edge lands flush with the
+work area, border hanging outside; windows owned by another user are
 refused. Ambiguous matches are resolved by the selection list
 above (or `winfit list` → `--hwnd`, or `--topmost`).
 
