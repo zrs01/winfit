@@ -43,6 +43,13 @@ func SelfWindow() (uintptr, error) { return 0, errUnsupported }
 // WindowRect is unsupported off Windows.
 func WindowRect(hwnd uintptr) (place.Rect, error) { return place.Rect{}, errUnsupported }
 
+// FrameInsets reports no border off Windows: there is no window manager to
+// measure, and the zero value makes the flags speak the frame rect.
+func FrameInsets(hwnd uintptr) place.Insets { return place.Insets{} }
+
+// Restore is a no-op off Windows.
+func Restore(hwnd uintptr) {}
+
 // WorkArea is unsupported off Windows.
 func WorkArea(hwnd uintptr) (place.Rect, error) { return place.Rect{}, errUnsupported }
 

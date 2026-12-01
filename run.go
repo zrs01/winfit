@@ -61,10 +61,19 @@ func runMove(_ context.Context, c *cli.Command) error {
 		return fmt.Errorf("window is owned by another logged-in user (pid %d); refusing to move it", pid)
 	}
 
+	// Restore before measuring: a maximized window reports the maximized
+	// rect and the padded border, and both would misplace the restored
+	// window we are about to size.
+	winapi.Restore(hwnd)
+
 	cur, err := winapi.WindowRect(hwnd)
 	if err != nil {
 		return err
 	}
+	// The invisible resize border: edge offsets are measured from the drawn
+	// bounds, so a 0 edge lands flush and the border hangs outside.
+	in := winapi.FrameInsets(hwnd)
+	slog.Debug("invisible resize border", "px", fmt.Sprintf("%+v", in))
 	ownWA, err := winapi.WorkArea(hwnd)
 	if err != nil {
 		return err
@@ -87,7 +96,7 @@ func runMove(_ context.Context, c *cli.Command) error {
 
 	minW, minH := winapi.SystemMinSizes()
 	spec.OriginWA = originWA
-	res := place.Compute(wa, cur, spec, minW, minH)
+	res := place.Compute(wa, cur, spec, minW, minH, in)
 	for _, w := range res.Warnings {
 		slog.Warn(w)
 	}
@@ -103,7 +112,16 @@ func runMove(_ context.Context, c *cli.Command) error {
 	if !res.Moved && !res.Resized {
 		verb = "checked"
 	}
-	fmt.Printf("%s %q (hwnd 0x%X) to %d,%d %dx%d\n", verb, title, hwnd, final.X, final.Y, final.W, final.H)
+	// Report what the flags mean — the drawn bounds read back after the call
+	// (the window may have refused the size via WM_GETMINMAXINFO). The raw
+	// frame rect follows when it differs, i.e. when a border hangs outside.
+	vis := in.Visible(final)
+	extra := ""
+	if vis != final {
+		extra = fmt.Sprintf("  [frame %d,%d %dx%d]", final.X, final.Y, final.W, final.H)
+	}
+	fmt.Printf("%s %q (hwnd 0x%X) to %d,%d %dx%d%s\n",
+		verb, title, hwnd, vis.X, vis.Y, vis.W, vis.H, extra)
 	return nil
 }
 

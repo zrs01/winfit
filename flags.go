@@ -14,10 +14,10 @@ func moveFlags() []cli.Flag {
 		return &cli.StringFlag{Name: name, Aliases: []string{alias}, Usage: usage}
 	}
 	flags := []cli.Flag{
-		pos("top", "t", "position from top edge: px or % of work-area height"),
-		pos("bottom", "b", "position from bottom edge: px or %"),
-		pos("left", "l", "position from left edge: px or % of work-area width"),
-		pos("right", "r", "position from right edge: px or %"),
+		pos("top", "t", "position from top edge: px or % of work-area height (0 = flush)"),
+		pos("bottom", "b", "position from bottom edge: px or % (0 = flush)"),
+		pos("left", "l", "position from left edge: px or % of work-area width (0 = flush)"),
+		pos("right", "r", "position from right edge: px or % (0 = flush)"),
 		&cli.StringFlag{Name: "width", Aliases: []string{"w"}, Usage: "window width: px or % of work area"},
 		&cli.StringFlag{Name: "height", Aliases: []string{"H"}, Usage: "window height: px or % (capital -H; -h is help)"},
 		&cli.BoolFlag{Name: "keep-aspect", Aliases: []string{"k"}, Usage: "preserve current aspect ratio on resize"},

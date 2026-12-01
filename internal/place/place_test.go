@@ -113,7 +113,7 @@ func TestComputePositions(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Compute(wa1920, cur100, tc.spec, 100, 100)
+			got := Compute(wa1920, cur100, tc.spec, 100, 100, Insets{})
 			if got.Rect != tc.want || got.Resized != tc.resized {
 				t.Fatalf("got %+v resized=%v, want %+v resized=%v (warnings: %v)",
 					got.Rect, got.Resized, tc.want, tc.resized, got.Warnings)
@@ -165,7 +165,7 @@ func TestComputeSizes(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Compute(wa1920, cur100, tc.spec, 100, 100)
+			got := Compute(wa1920, cur100, tc.spec, 100, 100, Insets{})
 			if got.Rect != tc.want {
 				t.Fatalf("got %+v, want %+v (warnings: %v)", got.Rect, tc.want, got.Warnings)
 			}
@@ -173,10 +173,124 @@ func TestComputeSizes(t *testing.T) {
 	}
 }
 
+// border7 is the invisible resize border of a thick-frame window at 100%
+// scaling: drawn on left/right/bottom only, so the top needs no compensation.
+var border7 = Insets{Left: 7, Top: 0, Right: 7, Bottom: 7}
+
+func TestInsetsVisibleFrameRoundTrip(t *testing.T) {
+	frame := Rect{X: 100, Y: 50, W: 800, H: 600}
+	vis := border7.Visible(frame)
+	if vis != (Rect{X: 107, Y: 50, W: 786, H: 586}) {
+		t.Fatalf("Visible = %+v", vis)
+	}
+	if back := border7.Frame(vis); back != frame {
+		t.Fatalf("Frame(Visible(r)) = %+v, want %+v", back, frame)
+	}
+	// No measurable border: the two rects coincide.
+	var none Insets
+	if none.Visible(frame) != frame || none.Frame(frame) != frame {
+		t.Fatal("zero insets must not move the rect")
+	}
+}
+
+// A 0 edge means flush to the eye, like Snap: the visible bounds land on the
+// work-area edge and the invisible border hangs outside it.
+func TestComputeFlushToEdgeOverhangsBorder(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		spec    Spec
+		want    Rect // frame rect — what SetWindowPos takes
+		resized bool
+	}{
+		{
+			name: "left 0 pushes the frame to -7",
+			spec: Spec{Left: v("0")},
+			want: Rect{X: -7, Y: 200, W: 800, H: 600},
+		},
+		{
+			name: "top 0 needs no compensation",
+			spec: Spec{Top: v("0")},
+			want: Rect{X: 300, Y: 0, W: 800, H: 600},
+		},
+		{
+			name: "right 0 hangs 7 px past the right edge",
+			spec: Spec{Right: v("0")},
+			want: Rect{X: 1920 - 800 + 7, Y: 200, W: 800, H: 600},
+		},
+		{
+			name: "bottom 0 hangs 7 px past the bottom edge",
+			spec: Spec{Bottom: v("0")},
+			want: Rect{X: 300, Y: 1040 - 600 + 7, W: 800, H: 600},
+		},
+		{
+			name: "derived width is the work area plus both borders",
+			spec: Spec{Left: v("0"), Right: v("0")},
+			want: Rect{X: -7, Y: 200, W: 1920 + 14, H: 600}, resized: true,
+		},
+		{
+			name: "fill flags cover the work area exactly",
+			spec: Spec{Left: v("0"), Top: v("0"), Width: sv("100%"), Height: sv("100%")},
+			want: Rect{X: -7, Y: 0, W: 1934, H: 1054}, resized: true,
+		},
+		{
+			name: "a nonzero offset is measured from the visible edge",
+			spec: Spec{Left: v("100"), Top: v("50")},
+			want: Rect{X: 93, Y: 50, W: 800, H: 600},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Compute(wa1920, cur100, tc.spec, 100, 100, border7)
+			if got.Rect != tc.want || got.Resized != tc.resized {
+				t.Fatalf("got %+v resized=%v, want %+v resized=%v (warnings: %v)",
+					got.Rect, got.Resized, tc.want, tc.resized, got.Warnings)
+			}
+			// The flag contract in reverse: measuring what the user sees must
+			// read back the offsets that were asked for.
+			o := EdgeOffsetsFrom(wa1920, border7.Visible(got.Rect))
+			if tc.spec.Left != nil && o.Left != tc.spec.Left.Resolve(wa1920.W) {
+				t.Errorf("left offset read back as %d, want %d", o.Left, tc.spec.Left.Resolve(wa1920.W))
+			}
+			if tc.spec.Right != nil && o.Right != tc.spec.Right.Resolve(wa1920.W) {
+				t.Errorf("right offset read back as %d, want %d", o.Right, tc.spec.Right.Resolve(wa1920.W))
+			}
+			if tc.spec.Top != nil && o.Top != tc.spec.Top.Resolve(wa1920.H) {
+				t.Errorf("top offset read back as %d, want %d", o.Top, tc.spec.Top.Resolve(wa1920.H))
+			}
+			if tc.spec.Bottom != nil && o.Bottom != tc.spec.Bottom.Resolve(wa1920.H) {
+				t.Errorf("bottom offset read back as %d, want %d", o.Bottom, tc.spec.Bottom.Resolve(wa1920.H))
+			}
+		})
+	}
+}
+
+// The resize anchor fires on visible contact, so a window the OS snapped to
+// the work-area edge (frame rect already overhanging) grows leftward instead
+// of sliding right.
+func TestComputeAnchorHeldWhenVisiblyFlush(t *testing.T) {
+	// Visible right edge exactly on wa.Right(): the frame rect overhangs by 7.
+	cur := Rect{X: 1920 - 786 + 7, Y: 440, W: 800, H: 600}
+	got := Compute(wa1920, cur, Spec{Width: sv("400")}, 100, 100, border7)
+	want := Rect{X: 1920 + 7 - 414, Y: 440, W: 414, H: 600}
+	if got.Rect != want {
+		t.Fatalf("got %+v, want %+v", got.Rect, want)
+	}
+}
+
+// The system minimum is a frame-rect constraint: the border counts toward it.
+func TestComputeMinimumIsFrameSized(t *testing.T) {
+	got := Compute(wa1920, cur100, Spec{Width: sv("1")}, 100, 100, border7)
+	if got.Rect.W != 100 {
+		t.Fatalf("frame width %d, want the 100 px minimum", got.Rect.W)
+	}
+	if v := border7.Visible(got.Rect); v.W != 86 {
+		t.Fatalf("visible width %d, want 100 minus both borders", v.W)
+	}
+}
+
 func TestComputeFlushAnchorHeld(t *testing.T) {
 	// Window already flush right+bottom: resize grows leftward/upward.
 	cur := Rect{X: 1920 - 800, Y: 1040 - 600, W: 800, H: 600}
-	got := Compute(wa1920, cur, Spec{Width: sv("400"), Height: sv("300")}, 100, 100)
+	got := Compute(wa1920, cur, Spec{Width: sv("400"), Height: sv("300")}, 100, 100, Insets{})
 	if got.Rect != (Rect{X: 1920 - 400, Y: 1040 - 300, W: 400, H: 300}) {
 		t.Fatalf("got %+v", got.Rect)
 	}
@@ -185,7 +299,7 @@ func TestComputeFlushAnchorHeld(t *testing.T) {
 func TestComputeMoveOnlyOffScreen(t *testing.T) {
 	// Move-only applies no reachability floor: the window may be pushed
 	// partly or fully past any work-area edge.
-	got := Compute(wa1920, cur100, Spec{Left: v("5000"), Top: v("-5000")}, 100, 100)
+	got := Compute(wa1920, cur100, Spec{Left: v("5000"), Top: v("-5000")}, 100, 100, Insets{})
 	want := Rect{X: 5000, Y: -5000, W: 800, H: 600}
 	if got.Rect != want {
 		t.Fatalf("got %+v, want %+v", got.Rect, want)
@@ -198,21 +312,21 @@ func TestComputeMoveOnlyOffScreen(t *testing.T) {
 func TestComputeKeepAspect(t *testing.T) {
 	// cur aspect 800/600 = 4:3.
 	t.Run("both dims contain fit", func(t *testing.T) {
-		got := Compute(wa1920, cur100, Spec{Width: sv("960"), Height: sv("600"), KeepAspect: true}, 100, 100)
-		// box 960x600 ratio 1.6 > 1.333 → h stays 600, w = 600*4/3 = 800
+		got := Compute(wa1920, cur100, Spec{Width: sv("960"), Height: sv("600"), KeepAspect: true}, 100, 100, Insets{})
+		// box 960x600 ratio 1.6 > 1.333 ??h stays 600, w = 600*4/3 = 800
 		if got.Rect.W != 800 || got.Rect.H != 600 {
 			t.Fatalf("got %+v", got.Rect)
 		}
 	})
 	t.Run("single dim scales other", func(t *testing.T) {
-		got := Compute(wa1920, cur100, Spec{Width: sv("400"), KeepAspect: true}, 100, 100)
+		got := Compute(wa1920, cur100, Spec{Width: sv("400"), KeepAspect: true}, 100, 100, Insets{})
 		if got.Rect.W != 400 || got.Rect.H != 300 {
 			t.Fatalf("got %+v, want 400x300", got.Rect)
 		}
 	})
 	t.Run("derived width and aspect beyond work area kept", func(t *testing.T) {
-		got := Compute(wa1920, cur100, Spec{Left: v("0"), Right: v("0"), KeepAspect: true}, 100, 100)
-		// width 1920 → h = 1440 (4:3); no proportional shrink to the work area.
+		got := Compute(wa1920, cur100, Spec{Left: v("0"), Right: v("0"), KeepAspect: true}, 100, 100, Insets{})
+		// width 1920 ??h = 1440 (4:3); no proportional shrink to the work area.
 		if got.Rect.W != 1920 || got.Rect.H != 1440 {
 			t.Fatalf("got %+v, want 1920x1440", got.Rect)
 		}
@@ -222,12 +336,12 @@ func TestComputeKeepAspect(t *testing.T) {
 func TestComputeMonitorMoveCarriesOffsets(t *testing.T) {
 	wa2 := Rect{X: 2560, Y: 0, W: 2560, H: 1400}
 	old := Rect{X: 0, Y: 0, W: 1920, H: 1040}
-	got := Compute(wa2, cur100, Spec{OriginWA: &old}, 100, 100)
+	got := Compute(wa2, cur100, Spec{OriginWA: &old}, 100, 100, Insets{})
 	if got.Rect.X != 2560+300 || got.Rect.Y != 200 {
 		t.Fatalf("got %+v, want offsets 300/200 carried to x=2860", got.Rect)
 	}
 	// With an explicit position flag the flag wins over the carried offset.
-	got = Compute(wa2, cur100, Spec{Left: v("10"), OriginWA: &old}, 100, 100)
+	got = Compute(wa2, cur100, Spec{Left: v("10"), OriginWA: &old}, 100, 100, Insets{})
 	if got.Rect.X != 2570 {
 		t.Fatalf("got %+v", got.Rect)
 	}
@@ -247,15 +361,19 @@ func TestInvariantSizeFloor(t *testing.T) {
 		{Left: v("0"), Right: v("0"), Bottom: v("0")},
 		{Width: sv("1"), Height: sv("1"), Right: v("5000"), KeepAspect: true},
 	}
+	insets := []Insets{{}, border7}
 	for _, wa := range areas {
 		for _, s := range reqs {
-			got := Compute(wa, Rect{X: wa.X + 50, Y: wa.Y + 50, W: 500, H: 400}, s, 100, 100)
-			r := got.Rect
-			if !got.Resized {
-				continue
-			}
-			if r.W < 100 || r.H < 100 {
-				t.Errorf("wa %v spec %+v: size %dx%d below min", wa, s, r.W, r.H)
+			for _, in := range insets {
+				got := Compute(wa, Rect{X: wa.X + 50, Y: wa.Y + 50, W: 500, H: 400}, s, 100, 100, in)
+				r := got.Rect
+				if !got.Resized {
+					continue
+				}
+				// The floor applies to the frame rect the window manager clamps.
+				if r.W < 100 || r.H < 100 {
+					t.Errorf("wa %v insets %+v spec %+v: size %dx%d below min", wa, in, s, r.W, r.H)
+				}
 			}
 		}
 	}
@@ -293,6 +411,48 @@ func TestPercentagesFrom(t *testing.T) {
 	// Degenerate work area must not divide by zero.
 	if z := PercentagesFrom(Rect{}, Rect{W: 10, H: 10}); z != (Percentages{}) {
 		t.Errorf("zero extent should be all zeros, got %+v", z)
+	}
+}
+
+func TestInsetsFromRects(t *testing.T) {
+	frame := Rect{X: 0, Y: 0, W: 974, H: 1047}
+	for _, tc := range []struct {
+		name    string
+		visible Rect
+		want    Insets
+	}{
+		{
+			name:    "thick frame at 100%: border on left/right/bottom only",
+			visible: Rect{X: 7, Y: 0, W: 960, H: 1040},
+			want:    Insets{Left: 7, Top: 0, Right: 7, Bottom: 7},
+		},
+		{
+			name:    "no border: the two rects agree",
+			visible: frame,
+			want:    Insets{},
+		},
+		{
+			name:    "visible bounds outside the frame are not a border",
+			visible: Rect{X: -7, Y: 0, W: 960, H: 1040},
+			want:    Insets{},
+		},
+		{
+			name:    "a border wider than any metric reaches is stale",
+			visible: Rect{X: 100, Y: 0, W: 774, H: 1040},
+			want:    Insets{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := InsetsFromRects(frame, tc.visible); got != tc.want {
+				t.Errorf("InsetsFromRects(%v, %v) = %+v, want %+v", frame, tc.visible, got, tc.want)
+			}
+		})
+	}
+	// Each edge stays inside maxInset, yet together they swallow a tiny
+	// window whole: unusable, fall back to the frame rect.
+	tiny := Rect{X: 0, Y: 0, W: 100, H: 60}
+	if got := InsetsFromRects(tiny, Rect{X: 50, Y: 0, W: 0, H: 60}); got != (Insets{}) {
+		t.Errorf("bounds that leave nothing visible should be rejected, got %+v", got)
 	}
 }
 

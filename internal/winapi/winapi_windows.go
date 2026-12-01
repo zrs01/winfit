@@ -17,6 +17,7 @@ import (
 var (
 	user32   = windows.NewLazySystemDLL("user32.dll")
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	dwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
 
 	pEnumWindows            = user32.NewProc("EnumWindows")
 	pIsWindowVisible        = user32.NewProc("IsWindowVisible")
@@ -41,6 +42,7 @@ var (
 	pSetProcessDPIAware     = user32.NewProc("SetProcessDPIAware")
 	pGetConsoleMode         = kernel32.NewProc("GetConsoleMode")
 	pSetConsoleMode         = kernel32.NewProc("SetConsoleMode")
+	pDwmGetWindowAttribute  = dwmapi.NewProc("DwmGetWindowAttribute")
 
 	pProcessIdToSessionId = kernel32.NewProc("ProcessIdToSessionId")
 )
@@ -63,6 +65,9 @@ const (
 	smCyMin                    = 45
 	attachParentProcess        = uint32(0xFFFFFFFF)
 	dpiCtxPerMonitorAwareV2Ptr = uintptr(0xFFFFFFFFFFFFFFFC) // (DPI_AWARENESS_CONTEXT)-4
+	// dwmAExtendedFrameBounds is the DWMWA_EXTENDED_FRAME_BOUNDS attribute:
+	// the window bounds as drawn, without the invisible resize border.
+	dwmAExtendedFrameBounds = 9
 )
 
 // Init makes this process per-monitor-v2 DPI aware,
@@ -287,6 +292,27 @@ func WindowRect(hwnd uintptr) (place.Rect, error) {
 	return place.Rect{X: int(r.left), Y: int(r.top), W: int(r.right - r.left), H: int(r.bottom - r.top)}, nil
 }
 
+// FrameInsets measures the window's invisible resize border: the band
+// between GetWindowRect and the bounds DWM actually draws (physical px).
+// Edge offsets are measured against the drawn bounds, so a 0 edge lands the
+// window flush with the work area and lets the border hang past it, which is
+// what Snap and maximize do. All-zero when there is nothing to compensate:
+// a window with no thick frame reports the same rect from both APIs, and a
+// DWM query that refuses or reports nonsense falls back to the same zeros.
+func FrameInsets(hwnd uintptr) place.Insets {
+	var f, v rectWin
+	if r, _, _ := pGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&f))); r == 0 {
+		return place.Insets{}
+	}
+	if r, _, _ := pDwmGetWindowAttribute.Call(hwnd, dwmAExtendedFrameBounds,
+		uintptr(unsafe.Pointer(&v)), unsafe.Sizeof(v)); r != 0 {
+		return place.Insets{}
+	}
+	frame := place.Rect{X: int(f.left), Y: int(f.top), W: int(f.right - f.left), H: int(f.bottom - f.top)}
+	visible := place.Rect{X: int(v.left), Y: int(v.top), W: int(v.right - v.left), H: int(v.bottom - v.top)}
+	return place.InsetsFromRects(frame, visible)
+}
+
 // WorkArea returns the work area of the monitor nearest hwnd (taskbar
 // excluded).
 func WorkArea(hwnd uintptr) (place.Rect, error) {
@@ -375,15 +401,26 @@ func IsWindow(hwnd uintptr) bool {
 	return r != 0
 }
 
+// Restore brings a minimized or maximized window back to its restored
+// geometry. Call it before measuring: a maximized window reports the
+// maximized rect and the padded 8 px border, so placing it from those
+// numbers would position the restored window by the wrong frame. No-op for
+// an ordinary window.
+func Restore(hwnd uintptr) {
+	if v, _, _ := pIsIconic.Call(hwnd); v != 0 {
+		pShowWindow.Call(hwnd, swRestore)
+		return
+	}
+	if getStyle(hwnd)&wsMaximize != 0 {
+		pShowWindow.Call(hwnd, swRestore)
+	}
+}
+
 // SetWindowRect restores the window from minimized/maximized state if
 // needed, then applies the rectangle with a single SetWindowPos call
 // resize=false keeps the current size.
 func SetWindowRect(hwnd uintptr, r place.Rect, resize bool) error {
-	if v, _, _ := pIsIconic.Call(hwnd); v != 0 {
-		pShowWindow.Call(hwnd, swRestore)
-	} else if getStyle(hwnd)&wsMaximize != 0 {
-		pShowWindow.Call(hwnd, swRestore)
-	}
+	Restore(hwnd)
 	flags := uintptr(swpNoZOrder | swpNoActivate)
 	h, w := uintptr(0), uintptr(0)
 	if resize {

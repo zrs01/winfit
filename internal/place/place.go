@@ -56,9 +56,66 @@ type Rect struct{ X, Y, W, H int }
 func (r Rect) Right() int  { return r.X + r.W }
 func (r Rect) Bottom() int { return r.Y + r.H }
 
+// Insets is the invisible resize border: the per-edge gap between the
+// rectangle the window APIs speak (GetWindowRect/SetWindowPos) and the
+// bounds the user actually sees (DWMWA_EXTENDED_FRAME_BOUNDS). Windows draws
+// no pixels in that band, so every offset and size in the flag contract is
+// measured against the visible bounds: `--left 0` lands the drawn window on
+// the work-area edge and lets the border hang outside it, which is what Snap
+// and maximize do. All-zero means "no measurable border" (a window without
+// WS_THICKFRAME, or a DWM query that refused) and makes the two rects
+// coincide, so the flags fall back to the frame rect.
+type Insets struct{ Left, Top, Right, Bottom int }
+
+// Visible maps a frame rect to the bounds the user sees.
+func (i Insets) Visible(f Rect) Rect {
+	return Rect{X: f.X + i.Left, Y: f.Y + i.Top,
+		W: f.W - i.Left - i.Right, H: f.H - i.Top - i.Bottom}
+}
+
+// Frame maps visible bounds back to the rect SetWindowPos takes.
+func (i Insets) Frame(v Rect) Rect {
+	return Rect{X: v.X - i.Left, Y: v.Y - i.Top,
+		W: v.W + i.Left + i.Right, H: v.H + i.Top + i.Bottom}
+}
+
+// maxInset is how far a believable invisible border reaches, in physical px:
+// SM_CXSIZEFRAME + SM_CXPADDEDBORDER is ~8 px at 100% scaling and grows with
+// DPI, so anything past this means the two source rects are unrelated (a
+// stale DWM answer, a window caught mid-DPI-change) and must not shift the
+// window.
+const maxInset = 64
+
+// InsetsFromRects measures the invisible border from the two rectangles the
+// window APIs report: frame from GetWindowRect, visible from
+// DWMWA_EXTENDED_FRAME_BOUNDS. Any pair that does not describe a sane border
+// — an edge outside the frame, a border past maxInset, or bounds that leave
+// nothing visible — yields all-zero insets, so the flags fall back to the
+// frame rect instead of placing the window on a garbage measurement.
+func InsetsFromRects(frame, visible Rect) Insets {
+	i := Insets{
+		Left:   visible.X - frame.X,
+		Top:    visible.Y - frame.Y,
+		Right:  frame.Right() - visible.Right(),
+		Bottom: frame.Bottom() - visible.Bottom(),
+	}
+	if i.Left < 0 || i.Top < 0 || i.Right < 0 || i.Bottom < 0 {
+		return Insets{}
+	}
+	if i.Left > maxInset || i.Top > maxInset || i.Right > maxInset || i.Bottom > maxInset {
+		return Insets{}
+	}
+	if v := i.Visible(frame); v.W <= 0 || v.H <= 0 {
+		return Insets{}
+	}
+	return i
+}
+
 // EdgeOffsets are the gaps from each work-area edge to the nearest window
 // edge: exactly what --left/--top/--right/--bottom ask for, so a rect read
-// back with `winfit get` can be reproduced by `winfit move`.
+// back with `winfit get` can be reproduced by `winfit move`. Pass the
+// visible bounds (Insets.Visible), not the frame rect, to measure what the
+// flags mean.
 type EdgeOffsets struct{ Left, Top, Right, Bottom int }
 
 // EdgeOffsetsFrom measures r inside wa. Values are negative when the window
@@ -150,27 +207,37 @@ func (s *Spec) ScaleLogical(scale float64) {
 	}
 }
 
-// Compute derives the final rect from the work area wa, the window's current
-// rect cur, and the spec. minW/minH are the system minimum tracking sizes
-// (SM_CXMIN/SM_CYMIN).
-func Compute(wa, cur Rect, s Spec, minW, minH int) Result {
+// Compute derives the frame rect to hand to SetWindowPos from the work area
+// wa, the window's current frame rect cur, the spec and the window's
+// invisible border in. All flag offsets and sizes are read and produced in
+// the visible space in describes; the returned Rect is the frame rect.
+// minW/minH are the system minimum tracking sizes (SM_CXMIN/SM_CYMIN), which
+// the window manager applies to the frame rect.
+func Compute(wa, cur Rect, s Spec, minW, minH int, in Insets) Result {
 	var r Result
 	warn := func(f string, a ...any) {
 		r.Warnings = append(r.Warnings, fmt.Sprintf(f, a...))
 	}
 
+	// Everything below speaks the bounds the user sees; the frame rect is
+	// only produced at the end.
+	vcur := in.Visible(cur)
+	// The minimum tracking size is a frame-rect constraint; restate it in
+	// the visible space so clamping here clamps what the API clamps.
+	minVW, minVH := maxInt(minW-in.Left-in.Right, 1), maxInt(minH-in.Top-in.Bottom, 1)
+
 	// --- horizontal ---
-	left := dim{neg: s.Left, pos: s.Right, explicit: s.Width, extent: wa.W, cur: cur.W, min: minW,
+	left := dim{neg: s.Left, pos: s.Right, explicit: s.Width, extent: wa.W, cur: vcur.W, min: minVW,
 		warn: warn, axis: "width"}
 	w := left.compute()
 
 	// --- vertical (same pattern) ---
-	top := dim{neg: s.Top, pos: s.Bottom, explicit: s.Height, extent: wa.H, cur: cur.H, min: minH,
+	top := dim{neg: s.Top, pos: s.Bottom, explicit: s.Height, extent: wa.H, cur: vcur.H, min: minVH,
 		warn: warn, axis: "height"}
 	h := top.compute()
 
-	if s.KeepAspect && cur.W > 0 && cur.H > 0 {
-		aspect := float64(cur.W) / float64(cur.H)
+	if s.KeepAspect && vcur.W > 0 && vcur.H > 0 {
+		aspect := float64(vcur.W) / float64(vcur.H)
 		widthKnown := s.Width != nil || (s.Left != nil && s.Right != nil)
 		heightKnown := s.Height != nil || (s.Top != nil && s.Bottom != nil)
 		switch {
@@ -189,11 +256,11 @@ func Compute(wa, cur Rect, s Spec, minW, minH int) Result {
 	}
 
 	// Clamp sizes up to the system minimum tracking sizes.
-	if floor := maxInt(minW, 1); w < floor {
+	if floor := maxInt(minVW, 1); w < floor {
 		warn("width clamped to minimum %d px", floor)
 		w = floor
 	}
-	if floor := maxInt(minH, 1); h < floor {
+	if floor := maxInt(minVH, 1); h < floor {
 		warn("height clamped to minimum %d px", floor)
 		h = floor
 	}
@@ -202,7 +269,7 @@ func Compute(wa, cur Rect, s Spec, minW, minH int) Result {
 	// the resolved size equals the current one.
 	r.Resized = s.Width != nil || s.Height != nil ||
 		(s.Left != nil && s.Right != nil) || (s.Top != nil && s.Bottom != nil) ||
-		w != cur.W || h != cur.H
+		w != vcur.W || h != vcur.H
 
 	var x, y int
 	switch {
@@ -214,9 +281,9 @@ func Compute(wa, cur Rect, s Spec, minW, minH int) Result {
 	case s.Right != nil:
 		x = wa.Right() - s.Right.Resolve(wa.W) - w
 	case s.OriginWA != nil && s.OriginWA.X != wa.X:
-		x = wa.X + (cur.X - s.OriginWA.X)
+		x = wa.X + (vcur.X - s.OriginWA.X)
 	default:
-		x = anchorKeep(cur, wa, w, true, warn)
+		x = anchorKeep(vcur, wa, w, true, warn)
 	}
 	switch {
 	case s.Top != nil:
@@ -227,12 +294,12 @@ func Compute(wa, cur Rect, s Spec, minW, minH int) Result {
 	case s.Bottom != nil:
 		y = wa.Bottom() - s.Bottom.Resolve(wa.H) - h
 	case s.OriginWA != nil && s.OriginWA.Y != wa.Y:
-		y = wa.Y + (cur.Y - s.OriginWA.Y)
+		y = wa.Y + (vcur.Y - s.OriginWA.Y)
 	default:
-		y = anchorKeep(cur, wa, h, false, warn)
+		y = anchorKeep(vcur, wa, h, false, warn)
 	}
 
-	r.Rect = Rect{X: x, Y: y, W: w, H: h}
+	r.Rect = in.Frame(Rect{X: x, Y: y, W: w, H: h})
 	r.Moved = r.Rect.X != cur.X || r.Rect.Y != cur.Y
 	return r
 }
@@ -281,6 +348,8 @@ func fitRatio(w, h int, aspect float64, warn func(string, ...any)) (int, int) {
 
 // anchorKeep implements the resize anchor rule: keep the current position,
 // except hold the far edge when the window already sits flush against it.
+// It speaks the visible bounds, so "flush" means flush to the eye: the
+// invisible border hanging past the work area does not hide the contact.
 func anchorKeep(cur Rect, wa Rect, size int, horizontal bool, warn func(string, ...any)) int {
 	if horizontal {
 		if cur.Right() == wa.Right() {

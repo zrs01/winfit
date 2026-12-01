@@ -104,6 +104,49 @@ func TestGetJSONShape(t *testing.T) {
 	}
 }
 
+// A window the OS snapped or maximized sits flush to the eye: its frame rect
+// overhangs the work area by the invisible resize border. `get` must report
+// the drawn bounds, so the numbers paste straight back into a move that
+// reproduces the same flush placement.
+func TestGetMeasureReportsDrawnBounds(t *testing.T) {
+	wa := place.Rect{X: 0, Y: 0, W: 960, H: 1040}
+	border := place.Insets{Left: 7, Top: 0, Right: 7, Bottom: 7}
+	frame := place.Rect{X: -7, Y: 0, W: 974, H: 1047}
+
+	pos, size, from, pct := measure(wa, frame, border, 1)
+	if pos != (edgeJSON{Left: 0, Top: 0}) {
+		t.Errorf("a flush window should read left/top 0, got %+v", pos)
+	}
+	if size != (sizeJSON{Width: 960, Height: 1040}) {
+		t.Errorf("size should be the drawn bounds, not the frame, got %+v", size)
+	}
+	if from != (fromJSON{Right: 0, Bottom: 0}) {
+		t.Errorf("a flush window should read right/bottom 0, got %+v", from)
+	}
+	if pct.Width != 100 || pct.Height != 100 {
+		t.Errorf("a flush window should read 100%% on both axes, got %+v", pct)
+	}
+
+	// With no measurable border the frame rect is all there is to report.
+	pos, size, _, _ = measure(wa, place.Rect{X: 0, Y: 0, W: 960, H: 1040}, place.Insets{}, 1)
+	if pos != (edgeJSON{Left: 0, Top: 0}) || size != (sizeJSON{Width: 960, Height: 1040}) {
+		t.Errorf("zero insets should report the rect as-is, got %+v %+v", pos, size)
+	}
+
+	// The same placement at 150% scaling comes back as the logical px the
+	// flags take.
+	wa150 := place.Rect{X: 0, Y: 0, W: 1440, H: 1560}
+	border150 := place.Insets{Left: 11, Top: 0, Right: 11, Bottom: 11}
+	frame150 := place.Rect{X: -11, Y: 0, W: 1462, H: 1571}
+	pos, size, from, _ = measure(wa150, frame150, border150, 1.5)
+	if pos != (edgeJSON{Left: 0, Top: 0}) || from != (fromJSON{Right: 0, Bottom: 0}) {
+		t.Errorf("scaled flush window should read 0 at every edge, got %+v %+v", pos, from)
+	}
+	if size != (sizeJSON{Width: 960, Height: 1040}) {
+		t.Errorf("scaled size should be logical px, got %+v", size)
+	}
+}
+
 func TestMonitorOf(t *testing.T) {
 	mons := []winapi.Monitor{
 		{Name: `\\.\DISPLAY1`, Work: place.Rect{X: 0, Y: 0, W: 1920, H: 1040}},
